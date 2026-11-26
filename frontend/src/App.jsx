@@ -1,40 +1,75 @@
-import { useState } from 'react'
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router'
 import './App.css'
-import ElectricLogo from "@/components/ElectricLogo"
-import { LoginForm }from "@/components/login-form"
+import LoginPage from "@/pages/LoginPage"
+import LandingPage from "@/pages/LandingPage"
+import PileInsightsLayout from "@/pages/pile-insights/PileInsightsLayout"
+import DaqUploadPage from "@/pages/pile-insights/DaqUploadPage"
+import CommodityCurvePage from "@/pages/pile-insights/CommodityCurvePage"
+import InsightsPage from "@/pages/pile-insights/InsightsPage"
+import DashboardPage from "@/pages/costs/DashboardPage"
+import EstimatePage from "@/pages/costs/EstimatePage"
+import PlanningPage from "@/pages/costs/PlanningPage"
+import ExecutionPage from "@/pages/costs/ExecutionPage"
+import DailyPlanningPage from "@/pages/DailyPlanningPage"
+import BusinessUnitsPage from "@/pages/databases/BusinessUnitsPage"
+import EmployeesPage from "@/pages/databases/EmployeesPage"
+import EquipmentPage from "@/pages/databases/EquipmentPage"
+import CostCodesPage from "@/pages/databases/CostCodesPage"
 
+function RequireLogin({ children }) {
+  const token = localStorage.getItem("access")
+  return token ? children : <Navigate to="/" replace />
+}
 
 function App() {
-
   return (
-    <>
-     <div className="min-h-screen flex flex-col">
-       <div className="flex-1 flex items-center justify-center">
-         <LoginForm className="w-full max-w-sm" />
-       </div>
-     <div style={{ width: '100%', height: '300px', position: 'relative'}}>
-      <ElectricLogo
-          src="/AxiomLogo.svg"
-          color="#65ac36"
-          glowColor="#2ba35d"
-          scale={.8}
-          strands={4}
-          bend={0.1}
-          crackle={1}
-          arcs={.5}
-          speed={1.5}
-          interactive
-          intensity={.75}
-          glow={1}
-          thickness={2}
-          flicker={0.1}
-          fill={2}
-          cursorIntensity={0}
-          cursorRadius={100}
-        />
-    </div>
-    </div>
-    </>
+    <BrowserRouter>
+      <Routes>
+        <Route path="/" element={<LoginPage />} />
+
+        {/* Everything inside this route needs a login and shows the header and footer. */}
+        <Route
+          element={
+            <RequireLogin>
+              <LandingPage />
+            </RequireLogin>
+          }
+        >
+          {/* The login form sends people to /home; start them on Pile Insights. */}
+          <Route path="/home" element={<Navigate to="/pile-insights" replace />} />
+
+          <Route path="/pile-insights" element={<PileInsightsLayout />}>
+            <Route index element={<Navigate to="/pile-insights/upload" replace />} />
+            <Route path="upload" element={<DaqUploadPage />} />
+            <Route path="curves" element={<CommodityCurvePage />} />
+            <Route path="insights" element={<InsightsPage />} />
+          </Route>
+
+          {/* Costs: a dashboard for the overview (?phase=...&unit=...), then one
+              page per phase for a single job (/costs/<phase>/<job id>). */}
+          <Route path="/costs">
+            <Route index element={<Navigate to="/costs/dashboard" replace />} />
+            <Route path="dashboard" element={<DashboardPage />} />
+            <Route path="estimate/:jobId?" element={<EstimatePage />} />
+            <Route path="planning/:jobId?" element={<PlanningPage />} />
+            <Route path="execution/:jobId?" element={<ExecutionPage />} />
+          </Route>
+
+          <Route path="/planning" element={<DailyPlanningPage />} />
+
+          <Route path="/databases">
+            <Route index element={<Navigate to="/databases/business-units" replace />} />
+            <Route path="business-units" element={<BusinessUnitsPage />} />
+            <Route path="employees" element={<EmployeesPage />} />
+            <Route path="equipment" element={<EquipmentPage />} />
+            <Route path="cost-codes/:jobId?" element={<CostCodesPage />} />
+          </Route>
+        </Route>
+
+        {/* Any unknown address goes back to the login page. */}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </BrowserRouter>
   )
 }
 

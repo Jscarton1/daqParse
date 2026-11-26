@@ -1,4 +1,2 @@
-body{
-    background-color: #000000;
-
-}
+/* Page colors now come from the theme in index.css.
+   The login page sets its own black background in LoginPage.jsx. */

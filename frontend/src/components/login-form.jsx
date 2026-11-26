@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils"
-
+import { useState } from "react"
+import { useNavigate } from "react-router"
 import { Button } from "@/components/ui/button"
 import {
   Card,
@@ -15,11 +16,43 @@ import {
   FieldLabel,
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { API_URL } from "@/lib/api"
 
 export function LoginForm({
   className,
   ...props
 }) {
+
+  const [username, setUsername] = useState("")
+  const [password, setPassword] = useState("")
+  const [error, setError] = useState("")
+  const navigate = useNavigate()
+
+  async function handleSubmit(e) {
+    e.preventDefault()
+    setError("")
+
+    try {
+      const response = await fetch(`${API_URL}/token/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password })
+      })
+
+      if (!response.ok){
+        setError("Incorrect Username or Password")
+        return
+      }
+
+      const data = await response.json()
+      localStorage.setItem("access", data.access)
+      localStorage.setItem("refresh", data.refresh)
+      navigate("/home")
+    } catch {
+      setError("Cant Reach the Server")
+    }
+
+  }
   return (
     <div className={cn("flex flex-col gap-6", className)} {...props}>
       <Card>
@@ -30,14 +63,16 @@ export function LoginForm({
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form>
+          <form onSubmit ={handleSubmit}>
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="email">Email</FieldLabel>
+                <FieldLabel htmlFor="username">Username</FieldLabel>
                 <Input
-                  id="email"
-                  type="email"
-                  placeholder="m@example.com"
+                  id="username"
+                  type="text"
+                  placeholder="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
                   required
                 />
               </Field>
@@ -51,7 +86,12 @@ export function LoginForm({
                     Forgot your password?
                   </a>
                 </div>
-                <Input id="password" type="password" required />
+                <Input 
+                id="password" 
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)} 
+                required />
               </Field>
               <Field>
                 <Button type="submit">Login</Button>
