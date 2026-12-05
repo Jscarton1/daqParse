@@ -29,6 +29,7 @@ from django.db.models import Count, Q
 
 from daq.models import Technique
 
+from .cost_codes import is_labor_line
 from .excel_import import CATEGORIES, cbs_sort_key
 from .models import (
     CostCode,
@@ -130,9 +131,14 @@ def build_cost_codes(job):
     job.cost_codes.all().delete()
     wbs = iter(range(1000, 1_000_000))
 
-    def add(cbs, description, unit="", **budget):
+    def add(cbs, description, unit="", is_labor=False, **budget):
+        # CE (planned) starts equal to CB. An item with a cost but no quantity
+        # (a lump sum) is planned as 1 at that cost.
+        qty, cost = budget.get("budget_qty", 0), budget.get("budget_cost", 0)
+        planned_qty = qty or (1 if cost else 0)
         return CostCode.objects.create(
-            job=job, cbs=cbs, wbs=str(next(wbs)), description=description[:255], unit=unit[:20], **budget
+            job=job, cbs=cbs, wbs=str(next(wbs)), description=description[:255], unit=unit[:20], is_labor=is_labor,
+            planned_qty=planned_qty, planned_unit_cost=cost / planned_qty if planned_qty else 0, **budget,
         )
 
     estimates = job.estimates.prefetch_related("lines", "equipment_items__equipment").order_by("id")
@@ -152,6 +158,7 @@ def build_cost_codes(job):
                     f"{k}.{j}.{m}",
                     description,
                     line.unit,
+                    is_labor=is_labor_line(line),
                     budget_qty=line.quantity,
                     budget_mh=line.budget_mh,
                     budget_cost=line_cost(line, estimate),
@@ -242,10 +249,15 @@ def _ratio(top, bottom):
     return top / bottom if bottom else None
 
 
-def _measure(budget, actual):
-    """Progress and gain/loss of actual work against a cost item's budget."""
+def _measure(budget, plan, actual):
+    """Progress and gain/loss of actual work against a cost item.
+
+    % complete is the installed quantity over the CE (planned) quantity, the
+    quantity the job now expects; earned MH and $ are that share of the CB.
+    """
     qty, mh, cost = actual["qty"], actual["mh"], actual["cost"]
-    share = qty / budget["qty"] if budget["qty"] else 0
+    total_qty = plan["qty"] or budget["qty"]
+    share = qty / total_qty if total_qty else 0
     earned_mh = share * budget["mh"]
     earned_cost = share * budget["cost"]
     return {
@@ -254,7 +266,7 @@ def _measure(budget, actual):
         "cost": cost,
         "earned_mh": earned_mh,
         "earned_cost": earned_cost,
-        "pct_complete": _ratio(qty, budget["qty"]),
+        "pct_complete": _ratio(qty, total_qty),
         "mhf": _ratio(mh, qty),
         "uom_per_mh": _ratio(qty, mh),
         "unit_cost": _ratio(cost, qty),
@@ -265,15 +277,17 @@ def _measure(budget, actual):
     }
 
 
-def _forecast(budget, jtd):
-    if budget["qty"]:
-        remaining_qty = max(budget["qty"] - jtd["qty"], 0)
-        remaining_mh = remaining_qty * budget["mh"] / budget["qty"]
-        remaining_cost = remaining_qty * budget["cost"] / budget["qty"]
-    else:  # no quantity to measure by: what's left of the budget
+def _forecast(plan, budget, jtd):
+    """CE method: what's left of the planned (CE) quantity at the CE unit cost
+    (man-hours at the budget's MH per unit). Final G/L is against the CB."""
+    if plan["qty"]:
+        remaining_qty = max(plan["qty"] - jtd["qty"], 0)
+        remaining_mh = remaining_qty * plan["mhf"]
+        remaining_cost = remaining_qty * plan["unit_cost"]
+    else:  # no quantity to measure by: what's left of the CE
         remaining_qty = 0
-        remaining_mh = max(budget["mh"] - jtd["mh"], 0)
-        remaining_cost = max(budget["cost"] - jtd["cost"], 0)
+        remaining_mh = max(plan["mh"] - jtd["mh"], 0)
+        remaining_cost = max(plan["cost"] - jtd["cost"], 0)
     final_mh = jtd["mh"] + remaining_mh
     final_cost = jtd["cost"] + remaining_cost
     return {
@@ -293,7 +307,10 @@ def _sum_group(rows):
         return {key: sum(row[part][key] for row in rows) for key in keys}
 
     budget = add("budget", ("mh", "cost"))
-    result = {"budget": {**budget, "qty": None, "mhf": None, "unit_cost": None}}
+    result = {
+        "budget": {**budget, "qty": None, "mhf": None, "unit_cost": None},
+        "plan": {**add("plan", ("mh", "cost")), "qty": None, "mhf": None, "unit_cost": None},
+    }
     for part in ("period", "jtd"):
         totals = add(part, ("mh", "cost", "earned_mh", "earned_cost"))
         result[part] = {
@@ -330,12 +347,21 @@ def cost_report(job, date_from=None, date_to=None):
         if is_group(code):
             continue
         budget = {"qty": code.budget_qty, "mh": code.budget_mh, "cost": code.budget_cost}
-        jtd = _measure(budget, to_date.get(code.id, empty))
+        mhf = _ratio(code.budget_mh, code.budget_qty) or 0
+        plan = {
+            "qty": code.planned_qty,
+            "unit_cost": code.planned_unit_cost,
+            "cost": code.planned_cost,
+            "mh": code.planned_qty * mhf if code.budget_qty else code.budget_mh,
+            "mhf": mhf,
+        }
+        jtd = _measure(budget, plan, to_date.get(code.id, empty))
         leaves[code.id] = {
             "budget": {**budget, "mhf": _ratio(budget["mh"], budget["qty"]), "unit_cost": _ratio(budget["cost"], budget["qty"])},
-            "period": _measure(budget, period.get(code.id, empty)),
+            "plan": plan,
+            "period": _measure(budget, plan, period.get(code.id, empty)),
             "jtd": jtd,
-            "forecast": _forecast(budget, jtd),
+            "forecast": _forecast(plan, budget, jtd),
         }
 
     rows = []
@@ -346,7 +372,7 @@ def cost_report(job, date_from=None, date_to=None):
             "wbs": code.wbs,
             "description": code.description,
             "unit": code.unit,
-            "acct_code": code.acct_code,
+            "is_labor": code.is_labor,
             "level": code.cbs.count("."),
         }
         if code.id in leaves:

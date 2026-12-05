@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { Link } from "react-router"
-import { FileBarChart, Plus, Printer, X } from "lucide-react"
+import { FileBarChart, FileSpreadsheet, Plus, Printer, X } from "lucide-react"
 import { EmptyState } from "@/components/empty-state"
 import { StatRow, StatTile } from "@/components/stat-tile"
 import { Button } from "@/components/ui/button"
@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Combobox } from "@/components/ui/combobox"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { apiRequest } from "@/lib/api"
+import { apiRequest, downloadFile } from "@/lib/api"
 import { codeLabel, jobLabel, jobNumber, leafCodes, rangeQuery, reportPeriod } from "@/lib/costs/constants"
 import { useJobScope } from "@/lib/costs/use-job-scope"
 import { todayISO } from "@/lib/dates"
@@ -25,7 +25,24 @@ const inExecution = (job) => job.phase === "execution"
 export default function ExecutionPage() {
   const scope = useJobScope()
   const [period, setPeriod] = useState(() => reportPeriod("month"))
+  const [downloadError, setDownloadError] = useState(null)
+  const [downloading, setDownloading] = useState(false)
   const { job } = scope
+
+  // The cost report as an Excel workbook: the numbers are typed in, and
+  // every total, G/L, %, factor and forecast is a live formula.
+  async function handleDownload() {
+    const query = rangeQuery(period)
+    setDownloadError(null)
+    setDownloading(true)
+    try {
+      await downloadFile(`/costs/jobs/${job.id}/cost-report-excel/${query ? `?${query}` : ""}`, `${jobNumber(job)} Cost Report${period.to ? ` ${period.to}` : ""}.xlsx`)
+    } catch (problem) {
+      setDownloadError(problem)
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   return (
     <div className="grid gap-6">
@@ -36,17 +53,23 @@ export default function ExecutionPage() {
           description={job ? job.client : "Jobs under way and their cost reports."}
           actions={
             job?.phase === "execution" && (
-              <Button variant="outline" onClick={() => window.print()}>
-                <Printer />
-                Print / save as PDF
-              </Button>
+              <>
+                <Button variant="outline" onClick={handleDownload} disabled={downloading}>
+                  <FileSpreadsheet />
+                  {downloading ? "Preparing…" : "Download Excel"}
+                </Button>
+                <Button variant="outline" onClick={() => window.print()}>
+                  <Printer />
+                  Print / save as PDF
+                </Button>
+              </>
             )
           }
         />
         <JobScopeBar basePath="/costs/execution" eligible={inExecution} {...scope}>
           {job?.phase === "execution" && <PeriodPicker value={period} onChange={setPeriod} />}
         </JobScopeBar>
-        <ErrorNote error={scope.error} />
+        <ErrorNote error={downloadError ?? scope.error} />
       </div>
 
       {scope.loading ? (

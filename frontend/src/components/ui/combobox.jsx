@@ -1,12 +1,30 @@
 import { useEffect, useId, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { Check, ChevronsUpDown, Search } from "lucide-react"
 import { cn } from "@/lib/utils"
+
+const POPUP_HEIGHT = 310 // search box + the list's max height, roughly
+const MIN_WIDTH = 256
+
+// Where the list goes: under the trigger, or above it when there isn't room
+// below. It's fixed to the window (drawn in document.body), so cards with
+// overflow-hidden and scrolling tables can't cut it off.
+function popupPosition(trigger) {
+  const rect = trigger.getBoundingClientRect()
+  const width = Math.max(rect.width, MIN_WIDTH)
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+  const below = window.innerHeight - rect.bottom
+  if (below < POPUP_HEIGHT && rect.top > below) {
+    return { left, width, bottom: window.innerHeight - rect.top + 4, maxHeight: rect.top - 12 }
+  }
+  return { left, width, top: rect.bottom + 4, maxHeight: below - 12 }
+}
 
 // A dropdown with a search box. Type to narrow the list; arrow keys and Enter
 // pick an option; Escape closes it.
 //
 //   <Combobox
-//     options={[{ value: 5, label: "B26.056 · Two Kings", description: "Southeast" }]}
+//     options={[{ value: 5, label: "B26.001 · Example Job", description: "Southeast" }]}
 //     value={jobId}
 //     onChange={setJobId}
 //     placeholder="Choose a job"
@@ -29,9 +47,11 @@ export function Combobox({
   "aria-label": ariaLabel,
 }) {
   const [open, setOpen] = useState(false)
+  const [position, setPosition] = useState(null)
   const [query, setQuery] = useState("")
   const [highlight, setHighlight] = useState(0)
   const rootRef = useRef(null)
+  const popupRef = useRef(null)
   const listRef = useRef(null)
   const triggerRef = useRef(null)
   const listId = useId()
@@ -44,20 +64,32 @@ export function Combobox({
     return words.every((word) => text.includes(word))
   })
 
-  // Close when clicking anywhere else on the page.
+  // Close when clicking anywhere else on the page; follow the trigger when
+  // the page or a table scrolls, or the window resizes.
   useEffect(() => {
     if (!open) return
     function handlePointerDown(event) {
-      if (!rootRef.current?.contains(event.target)) setOpen(false)
+      if (!rootRef.current?.contains(event.target) && !popupRef.current?.contains(event.target)) setOpen(false)
+    }
+    function handleMove(event) {
+      if (popupRef.current?.contains(event.target)) return // the list's own scrolling
+      if (triggerRef.current) setPosition(popupPosition(triggerRef.current))
     }
     document.addEventListener("pointerdown", handlePointerDown)
-    return () => document.removeEventListener("pointerdown", handlePointerDown)
+    window.addEventListener("scroll", handleMove, true)
+    window.addEventListener("resize", handleMove)
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown)
+      window.removeEventListener("scroll", handleMove, true)
+      window.removeEventListener("resize", handleMove)
+    }
   }, [open])
 
   function openList() {
     if (disabled) return
     setQuery("")
     setHighlight(Math.max(0, allOptions.findIndex((option) => option === selected)))
+    setPosition(popupPosition(triggerRef.current))
     setOpen(true)
   }
 
@@ -117,9 +149,13 @@ export function Combobox({
         <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" />
       </button>
 
-      {open && (
-        <div className="absolute z-50 mt-1 w-full min-w-64 overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10">
-          <div className="flex items-center gap-2 border-b border-border px-2.5">
+      {open && position && createPortal(
+        <div
+          ref={popupRef}
+          style={{ position: "fixed", left: position.left, width: position.width, top: position.top, bottom: position.bottom }}
+          className="z-50 flex flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/10"
+        >
+          <div className="flex shrink-0 items-center gap-2 border-b border-border px-2.5">
             <Search className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               autoFocus
@@ -138,7 +174,13 @@ export function Combobox({
               className="h-9 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             />
           </div>
-          <ul ref={listRef} id={listId} role="listbox" className="max-h-64 overflow-y-auto p-1">
+          <ul
+            ref={listRef}
+            id={listId}
+            role="listbox"
+            style={{ maxHeight: Math.max(120, Math.min(256, position.maxHeight - 40)) }}
+            className="overflow-y-auto p-1"
+          >
             {matches.length === 0 && <li className="px-2 py-3 text-center text-sm text-muted-foreground">{emptyText}</li>}
             {matches.map((option, index) => {
               const isSelected = option === selected
@@ -166,7 +208,8 @@ export function Combobox({
               )
             })}
           </ul>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

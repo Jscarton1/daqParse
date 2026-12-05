@@ -266,7 +266,7 @@ export default function DaqUploadPage() {
                     list="project-numbers"
                     value={projectNumber}
                     onChange={(e) => setProjectNumber(e.target.value)}
-                    placeholder="e.g. 24040"
+                    placeholder="e.g. 12345"
                     autoComplete="off"
                     inputMode="numeric"
                     maxLength={6}

@@ -14,11 +14,15 @@ router.register("estimate-equipment", views.EstimateEquipmentViewSet, basename="
 router.register("equipment", views.EquipmentViewSet, basename="equipment")
 router.register("employees", views.EmployeeViewSet, basename="employee")
 router.register("cost-codes", views.CostCodeViewSet, basename="cost-code")
+router.register("cost-code-components", views.CostCodeComponentViewSet, basename="cost-code-component")
 router.register("daily-reports", views.DailyReportViewSet, basename="daily-report")
 router.register("manual-claims", views.ManualClaimViewSet, basename="manual-claim")
 
 urlpatterns = [
     path("dashboard/", views.DashboardView.as_view()),
     path("dashboard/unit-prices/", views.UnitPricesView.as_view()),
+    path("helpers/", views.HelperDefinitionsView.as_view()),
+    path("helpers/soil-mixing/", views.HelperCalculationView.as_view(method="soil_mixing")),
+    path("helpers/jet-grouting/", views.HelperCalculationView.as_view(method="jet_grouting")),
     path("", include(router.urls)),
 ]

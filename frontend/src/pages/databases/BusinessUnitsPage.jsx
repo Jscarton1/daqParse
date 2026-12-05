@@ -56,10 +56,10 @@ export default function BusinessUnitsPage() {
             <p className="py-4 text-center text-sm text-muted-foreground">No business units yet.</p>
           ) : (
             <Table>
-              <TableHeader>
+              <TableHeader className="bg-muted/60">
                 <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead className="text-right">Jobs</TableHead>
+                  <TableHead className="h-10">Name</TableHead>
+                  <TableHead className="h-10 text-right">Jobs</TableHead>
                   <TableHead>
                     <span className="sr-only">Remove</span>
                   </TableHead>
@@ -67,9 +67,9 @@ export default function BusinessUnitsPage() {
               </TableHeader>
               <TableBody>
                 {units.data.map((unit) => (
-                  <TableRow key={unit.id}>
-                    <TableCell>
-                      <InlineField label="Name" value={unit.name} onSave={(value) => save(`/costs/business-units/${unit.id}/`, "PATCH", { name: value })} className="max-w-xs" />
+                  <TableRow key={unit.id} className="even:bg-muted/40">
+                    <TableCell className="py-2.5">
+                      <InlineField label="Name" value={unit.name} onSave={(value) => save(`/costs/business-units/${unit.id}/`, "PATCH", { name: value })} className="h-9 max-w-xs bg-card" />
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{unit.job_count}</TableCell>
                     <TableCell className="w-10">

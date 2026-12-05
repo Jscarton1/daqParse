@@ -28,7 +28,7 @@ Timing insights (timing_insights):
 Pile data (reading_tables / excel_workbook):
 
     One pile's readings as one DataFrame per source file and part (phase),
-    e.g. "P-06.A01 · Augering", ready to show as a table or save to Excel.
+    e.g. "P-1.A01 · Augering", ready to show as a table or save to Excel.
 """
 
 import io

@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useNavigate } from "react-router"
-import { ArrowRight, ClipboardList, FileSpreadsheet, Plus, RotateCcw, Upload, X } from "lucide-react"
+import { ArrowRight, Calculator, ClipboardList, FileSpreadsheet, Plus, RotateCcw, Upload, X } from "lucide-react"
 import { EmptyState } from "@/components/empty-state"
 import { StatRow, StatTile } from "@/components/stat-tile"
 import { Button } from "@/components/ui/button"
@@ -18,6 +18,7 @@ import { formatCurrency, formatDate, formatPercent } from "@/lib/format"
 import { useApi } from "@/lib/use-api"
 import { useLiveEdits } from "@/lib/use-live-edits"
 import { EstimateCard } from "./estimate-card"
+import { GroundImprovementHelper } from "./ground-improvement-helper"
 import { NewJobCard } from "./new-job-card"
 import { ErrorNote, JobScopeBar, LinkButton, LoadingNote, Notice, PageHeader, StatusBadge, SuccessNote, TextField } from "./shared"
 import { SheetPicker } from "./sheet-picker"
@@ -158,7 +159,7 @@ function JobEstimates({ job, onJobChanged }) {
                 className="h-7 w-28"
                 value={won.job_number}
                 onChange={(e) => setWon({ ...won, job_number: e.target.value })}
-                placeholder="e.g. 24040"
+                placeholder="e.g. 12345"
                 inputMode="numeric"
                 pattern="[0-9]{5,6}"
                 maxLength={6}
@@ -413,7 +414,17 @@ function AddEstimateCard({ job, techniques, onAdded }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [message, setMessage] = useState(null)
-  const [blank, setBlank] = useState({ technique: "", title: "" })
+  // template: null = the technique's own template (if it has one), "" = empty sheet
+  const [blank, setBlank] = useState({ technique: "", title: "", template: null })
+  const [helper, setHelper] = useState(null) // { method, title } while the soil mix / jet grout helper is open
+  const templates = useApi("/costs/estimates/templates/")
+  const allTemplates = templates.data ?? []
+  const matching = allTemplates.filter((template) => template.technique === blank.technique)
+  const others = allTemplates.filter((template) => template.technique !== blank.technique && !template.helper)
+  const templateId = blank.template ?? matching[0]?.id ?? ""
+  const chosenTemplate = allTemplates.find((template) => template.id === templateId)
+
+  const chooseTechnique = (technique) => setBlank({ ...blank, technique, template: null })
 
   async function handleFile(chosen) {
     setFile(chosen)
@@ -464,9 +475,18 @@ function AddEstimateCard({ job, techniques, onAdded }) {
   async function handleBlank(event) {
     event.preventDefault()
     setError(null)
+    setMessage(null)
+    if (chosenTemplate?.helper) {
+      setHelper({ method: chosenTemplate.helper, title: blank.title })
+      return
+    }
     try {
-      await apiRequest("/costs/estimates/", { method: "POST", body: { job: job.id, ...blank } })
-      setBlank({ technique: "", title: "" })
+      await apiRequest("/costs/estimates/", {
+        method: "POST",
+        body: { job: job.id, technique: blank.technique, title: blank.title, start_from: templateId },
+      })
+      setMessage(`Added ${blank.title}${chosenTemplate ? ` from the ${chosenTemplate.label} template` : ""}.`)
+      setBlank({ technique: "", title: "", template: null })
       onAdded()
     } catch (problem) {
       setError(problem)
@@ -523,29 +543,87 @@ function AddEstimateCard({ job, techniques, onAdded }) {
           </div>
         )}
 
-        <form onSubmit={handleBlank} className="flex flex-wrap items-end gap-3 border-t border-border pt-4">
-          <Field className="w-52">
-            <FieldLabel htmlFor="blank-technique">Or start a blank estimate</FieldLabel>
-            <NativeSelect id="blank-technique" required value={blank.technique} onChange={(e) => setBlank({ ...blank, technique: e.target.value })}>
-              <option value="" disabled>
-                Technique
-              </option>
-              {techniques.map((technique) => (
-                <option key={technique.value} value={technique.value}>
-                  {technique.label}
+        <form onSubmit={handleBlank} className="grid gap-3 border-t border-border pt-4">
+          <p className="text-sm font-medium">Or build one here from a template</p>
+          <div className="flex flex-wrap items-end gap-3">
+            <Field className="w-56">
+              <FieldLabel htmlFor="blank-technique">Technique</FieldLabel>
+              <NativeSelect id="blank-technique" required value={blank.technique} onChange={(e) => chooseTechnique(e.target.value)}>
+                <option value="" disabled>
+                  Choose a technique
                 </option>
-              ))}
-            </NativeSelect>
-          </Field>
-          <Field className="w-64">
-            <FieldLabel htmlFor="blank-title">Title</FieldLabel>
-            <Input id="blank-title" required value={blank.title} onChange={(e) => setBlank({ ...blank, title: e.target.value })} placeholder="e.g. Lagging wall – Phase 2" />
-          </Field>
-          <Button type="submit" variant="outline">
-            <Plus />
-            Add blank estimate
-          </Button>
+                {techniques.map((technique) => (
+                  <option key={technique.value} value={technique.value}>
+                    {technique.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field className="w-72">
+              <FieldLabel htmlFor="blank-template">Start from</FieldLabel>
+              <NativeSelect id="blank-template" value={templateId} onChange={(e) => setBlank({ ...blank, template: e.target.value })} disabled={!blank.technique}>
+                {templates.loading && !templates.data && <option value="">Loading templates…</option>}
+                {matching.length > 0 && (
+                  <optgroup label="For this technique">
+                    {matching.map((template) => (
+                      <option key={template.id} value={template.id}>
+                        {template.helper ? `${template.label} (calculator)` : `${template.label} template · ${template.lines} lines`}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <option value="">Empty sheet (no lines)</option>
+                {others.length > 0 && (
+                  <optgroup label="Other techniques' templates">
+                    {others.map((template) => (
+                      <option key={template.id} value={template.id}>
+                        {template.label} template · {template.lines} lines
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </NativeSelect>
+            </Field>
+            <Field className="w-64">
+              <FieldLabel htmlFor="blank-title">Title</FieldLabel>
+              <Input id="blank-title" required value={blank.title} onChange={(e) => setBlank({ ...blank, title: e.target.value })} placeholder="e.g. Lagging wall – Phase 2" />
+            </Field>
+            <Button type="submit" variant="outline" disabled={!blank.technique}>
+              {chosenTemplate?.helper ? <Calculator /> : <Plus />}
+              {chosenTemplate?.helper ? "Open the calculator" : "Add estimate"}
+            </Button>
+          </div>
+          <ErrorNote error={templates.error} />
+          {templates.data && !templates.data.some((template) => !template.helper) && (
+            <p className="text-xs text-muted-foreground">
+              No company template workbooks are installed, so hand-built estimates start from an empty sheet (the soil mixing and jet grout
+              calculators still work). See backend/costs/templates/README.md.
+            </p>
+          )}
+          {chosenTemplate && (
+            <p className="text-xs text-muted-foreground">
+              {chosenTemplate.helper
+                ? "Work out the quantities, shifts and materials with the calculator, then the estimate is built from its results plus the ground improvement indirects."
+                : `The company's ${chosenTemplate.label} sheet: its crew, markups and ${chosenTemplate.lines} lines with their unit costs (${chosenTemplate.sections.join(", ")}). Quantities start at the template's values; change them in the sheet.`}
+            </p>
+          )}
         </form>
+
+        {helper && (
+          <GroundImprovementHelper
+            key={helper.method}
+            job={job}
+            method={helper.method}
+            title={helper.title}
+            onClose={() => setHelper(null)}
+            onCreated={() => {
+              setMessage("Estimate created from the calculator. Open it below to add or change indirects.")
+              setHelper(null)
+              setBlank({ technique: "", title: "", template: null })
+              onAdded()
+            }}
+          />
+        )}
 
         {busy && <LoadingNote>Reading the workbook…</LoadingNote>}
         <ErrorNote error={error} />

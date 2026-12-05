@@ -40,7 +40,7 @@ export function LoginForm({
       })
 
       if (!response.ok){
-        setError("Incorrect Username or Password")
+        setError("Incorrect username or password.")
         return
       }
 
@@ -49,7 +49,7 @@ export function LoginForm({
       localStorage.setItem("refresh", data.refresh)
       navigate("/home")
     } catch {
-      setError("Cant Reach the Server")
+      setError("Can't reach the server. Is Django running?")
     }
 
   }
@@ -93,6 +93,11 @@ export function LoginForm({
                 onChange={(e) => setPassword(e.target.value)} 
                 required />
               </Field>
+              {error && (
+                <p role="alert" className="text-sm text-destructive">
+                  {error}
+                </p>
+              )}
               <Field>
                 <Button type="submit">Login</Button>
                 <FieldDescription className="text-center">

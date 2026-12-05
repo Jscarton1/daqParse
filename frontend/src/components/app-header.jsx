@@ -62,7 +62,7 @@ export function AppHeader() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-card/90 backdrop-blur print:hidden">
-      <div className="mx-auto flex h-14 w-full max-w-6xl items-center gap-2 px-4 md:px-10">
+      <div className="flex h-14 w-full items-center gap-2 px-4 md:px-6 xl:px-8">
         <nav className="-mx-1 flex min-w-0 items-center gap-0.5 overflow-x-auto p-1">
           {NAV_SECTIONS.map((section) =>
             section.children ? (

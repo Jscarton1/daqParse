@@ -49,7 +49,7 @@ class Job(models.Model):
         WON = "won", "Won"
         LOST = "lost", "Lost"
 
-    # The bid number, used while the job is being estimated (e.g. "B26.056").
+    # The bid number, used while the job is being estimated (e.g. "B26.001").
     number = models.CharField("bid number", max_length=50, unique=True)
     # The 5 or 6 digit job number the job is given when the bid is won. DAQ
     # uploads use the same number, which is how a job is linked to its piles.
@@ -164,10 +164,19 @@ class CostCode(models.Model):
     wbs = models.CharField("WBS", max_length=50)
     description = models.CharField(max_length=255)
     unit = models.CharField("UOM", max_length=20, blank=True)
-    acct_code = models.CharField("account code", max_length=50, blank=True)
+    # CB, the current budget: from the estimate (kept in step with it).
     budget_qty = models.FloatField(default=0)
     budget_mh = models.FloatField(default=0)
     budget_cost = models.FloatField(default=0)
+    # CE, the current estimate: the quantity and unit cost the job team plans
+    # on (Planning page). Starts equal to the budget when the codes are built.
+    planned_qty = models.FloatField(default=0)
+    planned_unit_cost = models.FloatField(default=0)
+    # Labor codes are the ones foremen book hours and quantities to.
+    is_labor = models.BooleanField(default=False)
+    # Set when codes with different UOMs were merged: the quantity was typed
+    # in, so it isn't recalculated from the estimate lines.
+    quantity_is_manual = models.BooleanField(default=False)
 
     class Meta:
         constraints = [
@@ -177,6 +186,29 @@ class CostCode(models.Model):
 
     def __str__(self):
         return f"{self.wbs} {self.description}"
+
+    @property
+    def planned_cost(self):
+        """CE $: planned quantity × planned unit cost."""
+        return self.planned_qty * self.planned_unit_cost
+
+
+class CostCodeComponent(models.Model):
+    """A piece of a labor code's quantity, usually one pile: P-101 · 65 LF.
+    A code's components add up to its planned quantity."""
+
+    cost_code = models.ForeignKey(CostCode, on_delete=models.CASCADE, related_name="components")
+    name = models.CharField(max_length=100)
+    quantity = models.FloatField(default=0)
+    note = models.CharField(max_length=255, blank=True)
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["cost_code", "order", "id"]
+        constraints = [models.UniqueConstraint(fields=["cost_code", "name"], name="component_name_once_per_code")]
+
+    def __str__(self):
+        return f"{self.name} ({self.cost_code.wbs})"
 
 
 class Estimate(models.Model):
@@ -333,6 +365,18 @@ class DailyQuantity(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["report", "cost_code"], name="one_quantity_per_code_per_report")]
+
+
+class DailyComponent(models.Model):
+    """A component (pile) completed on a daily report. Each component is
+    completed once, so it can be on one report only."""
+
+    report = models.ForeignKey(DailyReport, on_delete=models.CASCADE, related_name="components")
+    # PROTECT: a completed pile can't be deleted (or re-imported away) while a report claims it.
+    component = models.OneToOneField(CostCodeComponent, on_delete=models.PROTECT, related_name="completion")
+
+    def __str__(self):
+        return f"{self.component} on {self.report.date}"
 
 
 class ManualClaim(models.Model):

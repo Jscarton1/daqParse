@@ -15,6 +15,11 @@ class Technique(models.TextChoices):
     EARTH_RETENTION = "earth_retention", "Earth Retention / Lagging"
     JET_GROUTING = "jet_grouting", "Jet Grouting"
     SOIL_MIXING = "soil_mixing", "Deep Soil Mixing"
+    HELICALS = "helicals", "Helical Piles"
+    MICROPILES = "micropiles", "Micropiles"
+    RIGID_INCLUSIONS = "rigid_inclusions", "Rigid Inclusions"
+    VIBRO_STONE_COLUMNS = "vibro_stone_columns", "Vibro Stone Columns"
+    SOIL_NAILS = "soil_nails", "Soil Nails"
     OTHER = "other", "Other"
 
 

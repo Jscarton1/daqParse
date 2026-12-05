@@ -8,34 +8,33 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { apiRequest } from "@/lib/api"
-import { jobLabel, jobNumber, phaseIndex } from "@/lib/costs/constants"
+import { jobLabel, phaseIndex } from "@/lib/costs/constants"
 import { useJobScope } from "@/lib/costs/use-job-scope"
 import { daysBetween } from "@/lib/dates"
 import { formatCurrency, formatNumber } from "@/lib/format"
 import { CostCodesEditor } from "./cost-codes-editor"
 import { JobResources } from "./job-resources"
+import { LaborComponents } from "./labor-components"
+import { MergeCodesCard } from "./merge-codes-card"
 import { ErrorNote, JobScopeBar, LinkButton, LoadingNote, Notice, PageHeader, SuccessNote } from "./shared"
 
 const inPlanningOrLater = (job) => phaseIndex(job.phase) >= phaseIndex("planning")
 
-// The Planning page for one won job: dates, the cost codes its budget and
-// daily time are tracked against, and the crew and equipment assigned to it.
+// The Planning page for one won job: dates, the cost codes its budget (CB) and
+// plan (CE) are tracked against, the labor codes' components (piles), and the
+// crew and equipment assigned to it. Starting the job first offers to merge
+// the cost codes the estimates have in common.
 export default function PlanningPage() {
   const scope = useJobScope()
   const navigate = useNavigate()
-  const [error, setError] = useState(null)
+  const [starting, setStarting] = useState(false)
+  const [version, setVersion] = useState(0) // bumps when the cost codes change
   const { job } = scope
 
-  async function handleStart() {
-    if (!window.confirm(`Move ${jobNumber(job)} to Execution? Foremen can then file daily reports for it.`)) return
-    setError(null)
-    try {
-      await apiRequest(`/costs/jobs/${job.id}/`, { method: "PATCH", body: { phase: "execution" } })
-      scope.reloadJobs()
-      navigate(`/costs/execution/${job.id}`)
-    } catch (problem) {
-      setError(problem)
-    }
+  function handleMoved() {
+    setStarting(false)
+    scope.reloadJobs()
+    navigate(`/costs/execution/${job.id}`)
   }
 
   return (
@@ -45,8 +44,9 @@ export default function PlanningPage() {
         title={job ? jobLabel(job) : "Planning"}
         description={job ? job.client : "Won jobs being set up before work starts."}
         actions={
-          job?.phase === "planning" && (
-            <Button onClick={handleStart}>
+          job?.phase === "planning" &&
+          !starting && (
+            <Button onClick={() => setStarting(true)}>
               Start · move to execution
               <ArrowRight />
             </Button>
@@ -55,7 +55,10 @@ export default function PlanningPage() {
       />
 
       <JobScopeBar basePath="/costs/planning" eligible={inPlanningOrLater} {...scope} />
-      <ErrorNote error={error ?? scope.error} />
+      <ErrorNote error={scope.error} />
+      {starting && job?.phase === "planning" && (
+        <MergeCodesCard key={`merge-${job.id}`} job={job} onMoved={handleMoved} onCancel={() => setStarting(false)} />
+      )}
 
       {scope.loading ? (
         <LoadingNote />
@@ -82,7 +85,11 @@ export default function PlanningPage() {
           )}
 
           <StatRow>
-            <StatTile label="Contract value" value={formatCurrency(job.totals.total_bid, { compact: true })} detail="All estimates' total bid" />
+            <StatTile
+              label="Contract value"
+              value={formatCurrency(job.contract_value ?? job.totals.total_bid, { compact: true })}
+              detail={job.contract_value != null ? formatCurrency(job.contract_value) : "All estimates' total bid"}
+            />
             <StatTile label="Budget cost" value={formatCurrency(job.totals.total_cost, { compact: true })} detail={formatCurrency(job.totals.total_cost)} />
             <StatTile label="Budget man-hours" value={formatNumber(job.totals.budget_mh)} detail="Crew-days in the estimates" />
             <StatTile
@@ -93,7 +100,8 @@ export default function PlanningPage() {
           </StatRow>
 
           <ScheduleCard key={job.id} job={job} onSaved={scope.reloadJobs} />
-          <CostCodesEditor key={`codes-${job.id}`} job={job} />
+          <CostCodesEditor key={`codes-${job.id}`} job={job} onChanged={() => setVersion((v) => v + 1)} />
+          <LaborComponents key={`components-${job.id}`} job={job} version={version} />
           <JobResources key={`resources-${job.id}`} job={job} />
         </>
       )}

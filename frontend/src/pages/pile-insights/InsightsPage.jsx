@@ -17,7 +17,7 @@ import { DaqScopeBar } from "./scope-bar"
 const PILES_PER_PAGE = 300
 
 // Pile insights for the whole company, one business unit or one project.
-// The choices live in the address (?unit=3&project=24040&pile=57), so a view
+// The choices live in the address (?unit=3&project=12345&pile=57), so a view
 // can be bookmarked or shared.
 export default function InsightsPage() {
   const [searchParams] = useSearchParams()

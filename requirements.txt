@@ -1,0 +1,12 @@
+# Python packages for the Django backend (Python 3.11).
+# Install with:  pip install -r requirements.txt
+# The frontend's packages are in frontend/package.json (npm install).
+
+Django==5.2.19
+djangorestframework==3.18.3
+djangorestframework-simplejwt==5.5.1
+django-cors-headers==4.9.0
+psycopg[binary]==3.3.9
+python-decouple==3.8
+openpyxl==3.1.5
+pandas==3.1.1

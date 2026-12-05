@@ -94,7 +94,7 @@ export function DatabaseTable({ title, description, path, columns, itemName, rel
                 required={column.required}
                 value={adding[column.key]}
                 onChange={(e) => setAdding({ ...adding, [column.key]: e.target.value })}
-                className="h-7 text-xs"
+                className="h-9 bg-card text-sm"
               />
             </label>
           ))}
@@ -113,11 +113,11 @@ export function DatabaseTable({ title, description, path, columns, itemName, rel
             <p className="text-xs text-muted-foreground">
               {matches.length} of {items.data.length} {itemName}s{matches.length > limit && `, showing the first ${limit}`}
             </p>
-            <Table className="text-xs">
-              <TableHeader>
+            <Table className="text-sm">
+              <TableHeader className="bg-muted/60">
                 <TableRow>
                   {columns.map((column) => (
-                    <TableHead key={column.key} className={column.type === "number" ? "text-right" : undefined}>
+                    <TableHead key={column.key} className={column.type === "number" ? "h-10 text-right" : "h-10"}>
                       {column.label}
                     </TableHead>
                   ))}
@@ -137,15 +137,15 @@ export function DatabaseTable({ title, description, path, columns, itemName, rel
                   </TableRow>
                 )}
                 {matches.slice(0, limit).map((item) => (
-                  <TableRow key={item.id} className={item.active ? undefined : "opacity-60"}>
+                  <TableRow key={item.id} className={`even:bg-muted/40 ${item.active ? "" : "opacity-60"}`}>
                     {columns.map((column) => (
-                      <TableCell key={column.key}>
+                      <TableCell key={column.key} className="py-2.5">
                         <InlineField
                           type={column.type === "number" ? "number" : "text"}
                           label={column.label}
                           value={item[column.key]}
                           onSave={(value) => edit(item, { [column.key]: value })}
-                          className={`h-7 text-xs ${column.className ?? ""} ${column.type === "number" ? "ml-auto block w-24" : ""}`}
+                          className={`h-9 bg-card text-sm ${column.className ?? ""} ${column.type === "number" ? "ml-auto block w-28" : ""}`}
                         />
                       </TableCell>
                     ))}

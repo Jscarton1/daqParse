@@ -34,6 +34,8 @@ const COLUMNS = [
 ]
 const LAST_COL = COLUMNS.length - 1
 const GUTTER = 44 // the row-number column, px
+// The frozen description column needs a solid colour that matches a striped row.
+const STRIPED_CARD = "bg-[color-mix(in_oklab,var(--muted)_40%,var(--card))]"
 
 const money = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const plain = (digits) => new Intl.NumberFormat("en-US", { maximumFractionDigits: digits })
@@ -437,10 +439,10 @@ export function EstimateSheet({ lines, totals, settings, onEdit, onAddLine, onDe
               <th className={cn(stickyHead, "left-0 z-30 border-r border-border")} />
               <th className={cn(stickyHead, "z-30")} style={descriptionLeft} />
               <th className={stickyHead} colSpan={3} />
-              <th className={cn(stickyHead, "border-l border-border text-[10px] tracking-wide text-muted-foreground")} colSpan={5}>
+              <th className={cn(stickyHead, "border-l border-border bg-sky-100 text-[10px] tracking-wide text-sky-900 dark:bg-sky-950 dark:text-sky-200")} colSpan={5}>
                 UNIT COSTS
               </th>
-              <th className={cn(stickyHead, "border-l border-border text-[10px] tracking-wide text-muted-foreground")} colSpan={5}>
+              <th className={cn(stickyHead, "border-l border-border bg-emerald-100 text-[10px] tracking-wide text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200")} colSpan={5}>
                 EXTENSIONS
               </th>
               <th className={cn(stickyHead, "border-l border-border")} colSpan={3} />
@@ -478,8 +480,8 @@ export function EstimateSheet({ lines, totals, settings, onEdit, onAddLine, onDe
               const subtotals = Object.fromEntries(CATEGORIES.map(({ key }) => [key, section.lines.reduce((sum, line) => sum + (line[key] || 0), 0)]))
               const sectionTotal = Object.values(subtotals).reduce((sum, value) => sum + value, 0)
               return [
-                <tr key={`head-${section.name}`} className="h-8 bg-accent/60">
-                  <td colSpan={COLUMNS.length + 1} className="border-b border-border px-0">
+                <tr key={`head-${section.name}`} className="h-9 bg-primary/15">
+                  <td colSpan={COLUMNS.length + 1} className="border-b border-l-4 border-b-border border-l-primary px-0">
                     <div className="sticky left-0 inline-flex items-center gap-2 px-2">
                       {renaming?.name === section.name ? (
                         <Input
@@ -516,8 +518,9 @@ export function EstimateSheet({ lines, totals, settings, onEdit, onAddLine, onDe
                   const row = rowOf(line.id)
                   const rowNumber = row + 1 // rows run in the order they're drawn
                   const rowSelected = range && row >= range.top && row <= range.bottom
+                  const striped = row % 2 === 1
                   return (
-                    <tr key={line.id} className="group h-7" aria-rowindex={row + 1}>
+                    <tr key={line.id} className={cn("group h-8", striped && "bg-muted/40")} aria-rowindex={row + 1}>
                       <td className={cn(gutterCell, rowSelected && "bg-primary/15 text-foreground")}>
                         <span className="group-hover:hidden">{rowNumber}</span>
                         <button
@@ -549,9 +552,11 @@ export function EstimateSheet({ lines, totals, settings, onEdit, onAddLine, onDe
                             onDoubleClick={() => startEdit("edit")}
                             className={cn(
                               "relative scroll-mt-14 overflow-hidden border-b border-border px-2 text-ellipsis whitespace-nowrap",
-                              col === 0 ? "sticky z-10 bg-card" : "scroll-ml-80",
+                              col === 0 ? cn("sticky z-10", striped ? STRIPED_CARD : "bg-card") : "scroll-ml-80",
                               column.type === "number" && "text-right tabular-nums",
-                              column.readOnly && "bg-muted/40 text-muted-foreground",
+                              column.group === "unit" && "bg-sky-50/70 dark:bg-sky-950/25",
+                              column.group === "ext" && "bg-emerald-50/70 text-muted-foreground dark:bg-emerald-950/25",
+                              column.readOnly && column.group !== "ext" && "bg-muted/40 text-muted-foreground",
                               column.key === "total" && "font-medium text-foreground",
                               (column.key === "labor_unit" || column.key === "labor" || column.key === "total") && "border-l",
                               inRange(row, col) && "bg-primary/10",
@@ -583,9 +588,9 @@ export function EstimateSheet({ lines, totals, settings, onEdit, onAddLine, onDe
                     </tr>
                   )
                 }),
-                <tr key={`sub-${section.name}`} className="text-muted-foreground">
+                <tr key={`sub-${section.name}`} className="bg-muted/70 font-medium text-muted-foreground">
                   <td className={gutterCell} />
-                  <td className="sticky z-10 overflow-hidden border-b border-border bg-card px-2 py-1 text-right text-ellipsis whitespace-nowrap" style={descriptionLeft}>
+                  <td className="sticky z-10 overflow-hidden border-b border-border bg-muted px-2 py-1.5 text-right text-ellipsis whitespace-nowrap" style={descriptionLeft}>
                     {section.name || "General"} subtotal
                   </td>
                   <td colSpan={8} className="border-b border-border" />

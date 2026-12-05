@@ -87,7 +87,7 @@ function ManualJobForm({ units, defaultUnit, onCreated }) {
 
   return (
     <form onSubmit={handleSubmit} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      <TextField label="Bid number" value={form.number} onChange={(number) => set({ number })} placeholder="e.g. B26.056" required />
+      <TextField label="Bid number" value={form.number} onChange={(number) => set({ number })} placeholder="e.g. B26.001" required />
       <TextField label="Job name" value={form.name} onChange={(name) => set({ name })} required />
       <Field>
         <FieldLabel>Business unit</FieldLabel>
@@ -122,7 +122,7 @@ function ManualJobForm({ units, defaultUnit, onCreated }) {
 // The job's details read from the sheet header, in form order.
 // required: the job can't be created without it.
 const FIELDS = [
-  { key: "number", label: "Bid number", required: true, placeholder: "e.g. B26.056" },
+  { key: "number", label: "Bid number", required: true, placeholder: "e.g. B26.001" },
   { key: "name", label: "Job name", required: true },
   { key: "client", label: "Client (for)" },
   { key: "location", label: "Location" },

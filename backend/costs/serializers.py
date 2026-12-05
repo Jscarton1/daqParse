@@ -5,6 +5,8 @@ from .excel_import import CATEGORIES
 from .models import (
     BusinessUnit,
     CostCode,
+    CostCodeComponent,
+    DailyComponent,
     DailyEquipment,
     DailyHours,
     DailyQuantity,
@@ -133,6 +135,9 @@ class EstimateSerializer(serializers.ModelSerializer):
     technique_label = serializers.CharField(source="get_technique_display", read_only=True)
     template_label = serializers.CharField(source="get_template_display", read_only=True)
     totals = serializers.SerializerMethodField()
+    # Creating a blank estimate: the id of a company template to fill it from
+    # (see estimate_templates.py), or blank for an empty one.
+    start_from = serializers.CharField(write_only=True, required=False, allow_blank=True)
 
     class Meta:
         model = Estimate
@@ -140,7 +145,7 @@ class EstimateSerializer(serializers.ModelSerializer):
             "id", "job", "technique", "technique_label", "template", "template_label", "title",
             "source_file", "source_sheet", "header", "job_quantities", "crew",
             "labor_markup", "sales_tax_pct", "margin_pct", "bond_pct", "sheet_totals", "import_warnings",
-            "lines", "equipment_items", "totals", "created_at",
+            "lines", "equipment_items", "totals", "created_at", "start_from",
         ]
         read_only_fields = [
             "template", "source_file", "source_sheet", "header", "crew",
@@ -164,12 +169,29 @@ class EstimateSerializer(serializers.ModelSerializer):
             cleaned.append({"quantity": quantity, "unit": str(item.get("unit") or "")[:30], "label": str(item.get("label") or "")[:100]})
         return cleaned
 
+    def validate_start_from(self, value):
+        from .estimate_templates import TEMPLATES, is_available
+
+        sheets = {entry[0] for entry in TEMPLATES if entry[4]}
+        if value and value not in sheets:
+            raise serializers.ValidationError("Unknown template.")
+        if value and not is_available(value):
+            raise serializers.ValidationError("This template's workbook isn't installed (see backend/costs/templates/README.md).")
+        return value
+
     def create(self, validated_data):
+        from .estimate_templates import apply_template
+
+        start_from = validated_data.pop("start_from", "")
         validated_data["template"] = template_for(validated_data["technique"])
-        return super().create(validated_data)
+        estimate = super().create(validated_data)
+        if start_from:
+            apply_template(estimate, start_from)
+        return estimate
 
     def update(self, instance, validated_data):
         validated_data.pop("job", None)  # an estimate stays with its job
+        validated_data.pop("start_from", None)
         if "technique" in validated_data:
             validated_data["template"] = template_for(validated_data["technique"])
         return super().update(instance, validated_data)
@@ -197,9 +219,24 @@ class EmployeeSerializer(serializers.ModelSerializer):
 
 
 class CostCodeSerializer(serializers.ModelSerializer):
+    planned_cost = serializers.FloatField(read_only=True)
+    component_count = serializers.SerializerMethodField()
+    component_total = serializers.SerializerMethodField()
+
     class Meta:
         model = CostCode
-        fields = ["id", "job", "cbs", "wbs", "description", "unit", "acct_code", "budget_qty", "budget_mh", "budget_cost"]
+        fields = [
+            "id", "job", "cbs", "wbs", "description", "unit", "budget_qty", "budget_mh", "budget_cost",
+            "planned_qty", "planned_unit_cost", "planned_cost", "is_labor", "quantity_is_manual",
+            "component_count", "component_total",
+        ]
+        read_only_fields = ["quantity_is_manual"]
+
+    def get_component_count(self, code):
+        return len(code.components.all())
+
+    def get_component_total(self, code):
+        return sum(component.quantity for component in code.components.all())
 
     def validate(self, attrs):
         if self.instance and "job" in attrs and attrs["job"] != self.instance.job:
@@ -207,13 +244,48 @@ class CostCodeSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class CostCodeComponentSerializer(serializers.ModelSerializer):
+    # Where the component was completed: the daily report's id and date (or null).
+    completed_report = serializers.SerializerMethodField()
+    completed_on = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CostCodeComponent
+        fields = ["id", "cost_code", "name", "quantity", "note", "order", "completed_report", "completed_on"]
+
+    @staticmethod
+    def _completion(component):
+        try:
+            return component.completion
+        except DailyComponent.DoesNotExist:
+            return None
+
+    def get_completed_report(self, component):
+        completion = self._completion(component)
+        return completion.report_id if completion else None
+
+    def get_completed_on(self, component):
+        completion = self._completion(component)
+        return completion.report.date.isoformat() if completion else None
+
+    def validate_cost_code(self, code):
+        if not code.is_labor:
+            raise serializers.ValidationError("Components belong to labor codes.")
+        if self.instance and self._completion(self.instance) and code != self.instance.cost_code:
+            raise serializers.ValidationError("This component is completed on a daily report, so it stays on its code.")
+        return code
+
+
 # ---- Daily reports -----------------------------------------------------------
 
 def _leaf_codes(job):
-    """The job's cost codes that time and quantities can be booked to (no codes under them)."""
+    """The job's labor cost items: the only codes daily hours and quantities can be booked to."""
     codes = list(job.cost_codes.all())
     cbs_values = [code.cbs for code in codes]
-    return {code.id: code for code in codes if not any(other.startswith(f"{code.cbs}.") for other in cbs_values)}
+    return {
+        code.id: code for code in codes
+        if code.is_labor and not any(other.startswith(f"{code.cbs}.") for other in cbs_values)
+    }
 
 
 class DailyHoursSerializer(serializers.Serializer):
@@ -231,10 +303,12 @@ class DailyReportSerializer(serializers.ModelSerializer):
     hours = DailyHoursSerializer(many=True, required=False)
     equipment = serializers.PrimaryKeyRelatedField(many=True, queryset=Equipment.objects.all(), required=False)
     quantities = DailyQuantitySerializer(many=True, required=False)
+    # The components (piles) completed that day.
+    components = serializers.PrimaryKeyRelatedField(many=True, queryset=CostCodeComponent.objects.select_related("cost_code"), required=False)
 
     class Meta:
         model = DailyReport
-        fields = ["id", "job", "date", "foreman", "notes", "hours", "equipment", "quantities", "created_at", "updated_at"]
+        fields = ["id", "job", "date", "foreman", "notes", "hours", "equipment", "quantities", "components", "created_at", "updated_at"]
         validators = []  # the one-report-per-day rule is checked below with a clearer message
 
     def to_representation(self, report):
@@ -250,6 +324,7 @@ class DailyReportSerializer(serializers.ModelSerializer):
             ],
             "equipment": [row.equipment_id for row in report.equipment.all()],
             "quantities": [{"cost_code": row.cost_code_id, "quantity": row.quantity} for row in report.quantities.all()],
+            "components": [row.component_id for row in report.components.all()],
             "total_hours": sum(row.hours for row in report.hours.all()),
             "created_at": report.created_at,
             "updated_at": report.updated_at,
@@ -277,7 +352,7 @@ class DailyReportSerializer(serializers.ModelSerializer):
             if row["employee"].id not in employee_ids:
                 errors.append(f"{row['employee'].name} isn't assigned to job {job.number}.")
             if row["cost_code"].id not in leaves:
-                errors.append(f"Cost code {row['cost_code'].wbs} isn't a cost item of job {job.number}.")
+                errors.append(f"Cost code {row['cost_code'].wbs} isn't a labor cost item of job {job.number}. Only labor codes can be booked on daily reports.")
             pair = (row["employee"].id, row["cost_code"].id)
             if pair in seen:
                 errors.append(f"{row['employee'].name} has two entries for cost code {row['cost_code'].wbs}.")
@@ -288,24 +363,37 @@ class DailyReportSerializer(serializers.ModelSerializer):
         quantity_codes = set()
         for row in attrs.get("quantities", []):
             if row["cost_code"].id not in leaves:
-                errors.append(f"Cost code {row['cost_code'].wbs} isn't a cost item of job {job.number}.")
+                errors.append(f"Cost code {row['cost_code'].wbs} isn't a labor cost item of job {job.number}. Only labor codes can be booked on daily reports.")
             if row["cost_code"].id in quantity_codes:
                 errors.append(f"Cost code {row['cost_code'].wbs} has two quantities.")
             quantity_codes.add(row["cost_code"].id)
+        components = attrs.get("components", [])
+        done_elsewhere = dict(
+            DailyComponent.objects.filter(component__in=components)
+            .exclude(report=self.instance)
+            .values_list("component_id", "report__date")
+        )
+        for component in components:
+            if component.cost_code_id not in leaves:
+                errors.append(f"{component.name} isn't a component of a labor code of job {job.number}.")
+            elif component.id in done_elsewhere:
+                errors.append(f"{component.name} ({component.cost_code.wbs}) was already completed on {done_elsewhere[component.id]:%b %d, %Y}.")
+        if len({component.id for component in components}) != len(components):
+            errors.append("A component is listed twice.")
         if errors:
             raise serializers.ValidationError({"detail": " ".join(dict.fromkeys(errors))})
         return attrs
 
     @transaction.atomic
     def create(self, validated_data):
-        rows = {key: validated_data.pop(key, []) for key in ("hours", "equipment", "quantities")}
+        rows = {key: validated_data.pop(key, []) for key in ("hours", "equipment", "quantities", "components")}
         report = DailyReport.objects.create(**validated_data)
         self._save_rows(report, rows)
         return report
 
     @transaction.atomic
     def update(self, report, validated_data):
-        rows = {key: validated_data.pop(key, None) for key in ("hours", "equipment", "quantities")}
+        rows = {key: validated_data.pop(key, None) for key in ("hours", "equipment", "quantities", "components")}
         for field, value in validated_data.items():
             setattr(report, field, value)
         report.save()
@@ -333,6 +421,9 @@ class DailyReportSerializer(serializers.ModelSerializer):
                 for row in rows["quantities"]
                 if row["quantity"]
             )
+        if rows["components"] is not None:
+            report.components.all().delete()
+            DailyComponent.objects.bulk_create(DailyComponent(report=report, component=component) for component in rows["components"])
 
 
 class ManualClaimSerializer(serializers.ModelSerializer):

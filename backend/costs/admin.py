@@ -63,9 +63,9 @@ class EmployeeAdmin(admin.ModelAdmin):
 
 @admin.register(CostCode)
 class CostCodeAdmin(admin.ModelAdmin):
-    list_display = ["job", "cbs", "wbs", "description", "unit", "acct_code", "budget_cost"]
-    list_filter = ["job"]
-    search_fields = ["wbs", "description", "acct_code"]
+    list_display = ["job", "cbs", "wbs", "description", "unit", "is_labor", "budget_cost", "planned_qty", "planned_unit_cost"]
+    list_filter = ["job", "is_labor"]
+    search_fields = ["wbs", "description"]
 
 
 @admin.register(DailyReport)

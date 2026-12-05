@@ -37,7 +37,7 @@ export function AppFooter() {
 
   return (
     <footer className="border-t border-border print:hidden">
-      <div className="mx-auto grid max-w-6xl grid-cols-[1fr_auto_1fr] items-center gap-4 px-4 py-6 md:px-10">
+      <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-4 px-4 py-6 md:px-6 xl:px-8">
         <div className="justify-self-start">
           {position?.previous && <PageArrow page={position.previous} direction="previous" search={search} />}
         </div>

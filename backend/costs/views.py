@@ -10,11 +10,13 @@ Lists can be narrowed with query parameters, e.g.
 
 import hashlib
 import json
+import re
 from collections import Counter
 from datetime import date
 
 from django.db import IntegrityError, transaction
 from django.db.models import Count, ProtectedError, Q
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
@@ -36,6 +38,7 @@ from .excel_import import (
 from .models import (
     BusinessUnit,
     CostCode,
+    CostCodeComponent,
     DailyReport,
     Employee,
     Equipment,
@@ -46,9 +49,21 @@ from .models import (
     ManualClaim,
     template_for,
 )
-from .reports import build_cost_codes, cost_report, dashboard, line_cost, unit_prices
+from .cost_codes import (
+    CostCodeError,
+    components_workbook,
+    import_components,
+    merge_codes,
+    merge_suggestions,
+    sync_budgets,
+)
+from .cost_report_excel import cost_report_workbook
+from .estimate_templates import template_list
+from .helpers import HelperError, calculate, estimate_from_helper, helper_definitions
+from .reports import build_cost_codes, cost_report, dashboard, unit_prices
 from .serializers import (
     BusinessUnitSerializer,
+    CostCodeComponentSerializer,
     CostCodeSerializer,
     DailyReportSerializer,
     EmployeeSerializer,
@@ -71,6 +86,13 @@ def date_param(request, name):
         return date.fromisoformat(value)
     except ValueError:
         raise ValidationError({name: "Use the format YYYY-MM-DD."})
+
+
+def excel_response(data, filename):
+    response = HttpResponse(data, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    safe_name = re.sub(r"[^\w .-]+", "_", filename)
+    response["Content-Disposition"] = f'attachment; filename="{safe_name}"'
+    return response
 
 
 def read_upload(request):
@@ -215,6 +237,43 @@ class JobViewSet(CostsViewSet):
                 )
         return Response(JobSerializer(self.get_queryset().get(pk=job.pk)).data, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=["get"], url_path="cost-report-excel")
+    def cost_report_excel(self, request, pk=None):
+        """The cost report as an editable .xlsx (typed-in numbers + live formulas)."""
+        job = self.get_object()
+        report = cost_report(job, date_param(request, "from"), date_param(request, "to"))
+        return excel_response(cost_report_workbook(report), f"{job.job_number or job.number} Cost Report.xlsx")
+
+    @action(detail=True, methods=["get"], url_path="merge-suggestions")
+    def merge_suggestions(self, request, pk=None):
+        """Common cost codes to merge before the job moves to Execution."""
+        return Response(merge_suggestions(self.get_object()))
+
+    @action(detail=True, methods=["post"], url_path="merge-cost-codes", parser_classes=[JSONParser])
+    def merge_cost_codes(self, request, pk=None):
+        """Body: {"groups": [{"code_ids": [...], "description": "...", "unit": "...", "quantity": n}]}."""
+        try:
+            merged = merge_codes(self.get_object(), request.data.get("groups") or [])
+        except CostCodeError as error:
+            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"detail": f"Merged {merged} group(s) of cost codes.", "merged": merged})
+
+    @action(detail=True, methods=["get"], url_path="components-template")
+    def components_template(self, request, pk=None):
+        """The labor components (piles) of the job as a fill-in .xlsx."""
+        job = self.get_object()
+        return excel_response(components_workbook(job), f"{job.job_number or job.number} Labor Components.xlsx")
+
+    @action(detail=True, methods=["post"], url_path="components-import", parser_classes=[MultiPartParser])
+    def components_import(self, request, pk=None):
+        """Read a filled-in components template (form field "file")."""
+        _, data = read_upload(request)
+        try:
+            result = import_components(self.get_object(), data)
+        except CostCodeError as error:
+            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({**result, "detail": f"Loaded {result['components']} component(s) for {result['codes']} labor code(s)."})
+
     @action(detail=True, methods=["post"], url_path="build-cost-codes")
     def build_cost_codes(self, request, pk=None):
         job = self.get_object()
@@ -254,18 +313,6 @@ def create_estimate_from_sheet(job, technique, sheet, sheet_data, sha256, upload
     return estimate
 
 
-def sync_budgets(estimate):
-    """Copy an estimate's current figures onto the cost codes built from it."""
-    for line in estimate.lines.filter(cost_code__isnull=False).select_related("cost_code"):
-        code = line.cost_code
-        code.budget_qty, code.budget_mh, code.budget_cost = line.quantity, line.budget_mh, line_cost(line, estimate)
-        code.save(update_fields=["budget_qty", "budget_mh", "budget_cost"])
-    for item in estimate.equipment_items.filter(cost_code__isnull=False).select_related("cost_code"):
-        code = item.cost_code
-        code.budget_qty, code.budget_cost = item.count * item.duration, item.cost
-        code.save(update_fields=["budget_qty", "budget_cost"])
-
-
 class EstimateViewSet(CostsViewSet):
     serializer_class = EstimateSerializer
     parser_classes = [JSONParser, MultiPartParser]
@@ -279,6 +326,60 @@ class EstimateViewSet(CostsViewSet):
 
     def perform_update(self, serializer):
         sync_budgets(serializer.save())
+
+    @action(detail=False, methods=["get"])
+    def templates(self, request):
+        """The company templates a blank estimate can start from (and the helper-made ones)."""
+        return Response(template_list())
+
+    @action(detail=False, methods=["post"], url_path="from-helper", parser_classes=[JSONParser])
+    def from_helper(self, request):
+        """Create an estimate from the soil mixing or jet grout calculator.
+
+        Body: {"job", "title", "method": "soil_mixing" | "jet_grouting",
+               "options": {...}, "columns": [{field: value}, ...], "prices": {...}}
+        The calculation is run again here, so the estimate matches the inputs.
+        """
+        try:
+            job = Job.objects.get(pk=request.data.get("job"))
+        except (Job.DoesNotExist, ValueError, TypeError):
+            raise ValidationError({"job": "Choose a job."})
+        method = request.data.get("method")
+        if method not in ("soil_mixing", "jet_grouting"):
+            raise ValidationError({"method": "Use soil_mixing or jet_grouting."})
+        try:
+            calculation = calculate(method, request.data)
+            content = estimate_from_helper(method, calculation, request.data.get("prices") or {})
+        except HelperError as error:
+            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+
+        technique = Technique.SOIL_MIXING if method == "soil_mixing" else Technique.JET_GROUTING
+        with transaction.atomic():
+            estimate = Estimate.objects.create(
+                job=job,
+                technique=technique,
+                template=template_for(technique),
+                title=(request.data.get("title") or Technique(technique).label)[:255],
+                header={
+                    "helper": method,
+                    "options": calculation["options"],
+                    "types": calculation["types"],
+                    "inputs": calculation["columns"],
+                    "totals": calculation["totals"],
+                },
+                job_quantities=content["job_quantities"],
+                crew=content["crew"],
+                labor_markup=content["labor_markup"],
+                sales_tax_pct=content["sales_tax_pct"],
+                margin_pct=content["margin_pct"],
+                bond_pct=content["bond_pct"],
+                uploaded_by=request.user,
+            )
+            EstimateLine.objects.bulk_create(
+                EstimateLine(estimate=estimate, order=index, **line) for index, line in enumerate(content["lines"])
+            )
+        estimate = self.get_queryset().get(pk=estimate.pk)
+        return Response(self.get_serializer(estimate).data, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=["post"], parser_classes=[MultiPartParser])
     def inspect(self, request):
@@ -407,18 +508,29 @@ class CostCodeViewSet(CostsViewSet):
     protected_message = "Time, quantities or claims are booked to this cost code, so it can't be deleted."
 
     def get_queryset(self):
-        return self.filter_by(CostCode.objects.all(), job="job_id")
+        return self.filter_by(CostCode.objects.prefetch_related("components"), job="job_id")
 
     def list(self, request, *args, **kwargs):
         codes = sorted(self.get_queryset(), key=lambda code: (code.job_id, cbs_sort_key(code.cbs)))
         return Response(self.get_serializer(codes, many=True).data)
 
 
+class CostCodeComponentViewSet(CostsViewSet):
+    """Pieces of a labor code's quantity (usually piles). ?cost_code=5 or ?job=2."""
+
+    serializer_class = CostCodeComponentSerializer
+    protected_message = "This component is completed on a daily report. Take it off that report before deleting it."
+
+    def get_queryset(self):
+        components = CostCodeComponent.objects.select_related("cost_code", "completion__report")
+        return self.filter_by(components, cost_code="cost_code_id", job="cost_code__job_id")
+
+
 class DailyReportViewSet(CostsViewSet):
     serializer_class = DailyReportSerializer
 
     def get_queryset(self):
-        reports = DailyReport.objects.prefetch_related("hours", "equipment", "quantities")
+        reports = DailyReport.objects.prefetch_related("hours", "equipment", "quantities", "components")
         reports = self.filter_by(reports, job="job_id", date="date")
         start, end = date_param(self.request, "from"), date_param(self.request, "to")
         if start:
@@ -474,3 +586,28 @@ class UnitPricesView(APIView):
             date_param(request, "from"),
             date_param(request, "to"),
         ))
+
+
+class HelperDefinitionsView(APIView):
+    """GET /costs/helpers/: the fields of the soil mixing and jet grout helper forms."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        return Response(helper_definitions())
+
+
+class HelperCalculationView(APIView):
+    """POST /costs/helpers/soil-mixing/ and /costs/helpers/jet-grouting/
+    Body: {"options": {...}, "columns": [{field: value}, ...]} (one entry per column type).
+    Returns the results table: {"types", "rows": [{"group", "label", "unit", "values", "total"}], "totals", ...}."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    method = None
+
+    def post(self, request):
+        try:
+            calculation = calculate(self.method, request.data)
+        except HelperError as error:
+            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(calculation)

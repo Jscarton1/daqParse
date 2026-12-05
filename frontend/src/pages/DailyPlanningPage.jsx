@@ -12,6 +12,7 @@ import { codeLabel, jobOptions, leafCodes } from "@/lib/costs/constants"
 import { todayISO } from "@/lib/dates"
 import { formatDate, formatNumber } from "@/lib/format"
 import { useApi } from "@/lib/use-api"
+import { cn } from "@/lib/utils"
 import { ErrorNote, FilterField, LoadingNote, PageHeader, SuccessNote } from "@/pages/costs/shared"
 
 // The foreman's daily report. Pick the job and the day; the hours grid has a
@@ -105,13 +106,14 @@ function JobDay({ job, date, onOpenDate }) {
   const equipment = useApi(`/costs/equipment/?job=${job.id}&active=true`)
   const codes = useApi(`/costs/cost-codes/?job=${job.id}`)
   const reports = useApi(`/costs/daily-reports/?job=${job.id}`)
+  const components = useApi(`/costs/cost-code-components/?job=${job.id}`)
   // Kept here (not in the editor) so it survives the editor reloading after a save.
   const [saved, setSaved] = useState(null) // { date, text }
 
-  if (!employees.data || !equipment.data || !codes.data || !reports.data) {
+  if (!employees.data || !equipment.data || !codes.data || !reports.data || !components.data) {
     return (
       <>
-        <ErrorNote error={employees.error ?? equipment.error ?? codes.error ?? reports.error} />
+        <ErrorNote error={employees.error ?? equipment.error ?? codes.error ?? reports.error ?? components.error} />
         <LoadingNote />
       </>
     )
@@ -131,10 +133,15 @@ function JobDay({ job, date, onOpenDate }) {
         previous={previous}
         employees={employees.data}
         equipment={equipment.data}
-        codes={leafCodes(codes.data)}
+        // Only labor codes can be booked on a daily report.
+        codes={leafCodes(codes.data).filter((code) => code.is_labor)}
+        components={components.data}
         message={saved?.date === date ? saved.text : null}
         onMessage={(text) => setSaved(text ? { date, text } : null)}
-        onSaved={reports.reload}
+        onSaved={() => {
+          reports.reload()
+          components.reload()
+        }}
       />
       <RecentReports reports={reports.data} employees={employees.data} currentDate={date} onOpen={onOpenDate} />
     </>
@@ -145,7 +152,7 @@ const cellKey = (employeeId, codeId) => `${employeeId}:${codeId}`
 
 function startingState(existing, previous) {
   const source = existing ?? previous
-  if (!source) return { rows: [], columns: [], hours: {}, quantities: {}, equipment: [], foreman: "", notes: "" }
+  if (!source) return { rows: [], columns: [], hours: {}, quantities: {}, components: [], equipment: [], foreman: "", notes: "" }
   const rows = [...new Set(source.hours.map((cell) => cell.employee))]
   const columns = [...new Set([...source.hours.map((cell) => cell.cost_code), ...source.quantities.map((row) => row.cost_code)])]
   return {
@@ -154,13 +161,14 @@ function startingState(existing, previous) {
     // A copied day keeps who and what, but not the hours or quantities.
     hours: existing ? Object.fromEntries(existing.hours.map((cell) => [cellKey(cell.employee, cell.cost_code), String(cell.hours)])) : {},
     quantities: existing ? Object.fromEntries(existing.quantities.map((row) => [row.cost_code, String(row.quantity)])) : {},
+    components: existing ? [...(existing.components ?? [])] : [],
     equipment: [...source.equipment],
     foreman: source.foreman,
     notes: existing ? existing.notes : "",
   }
 }
 
-function ReportEditor({ job, date, existing, previous, employees, equipment, codes, message, onMessage, onSaved }) {
+function ReportEditor({ job, date, existing, previous, employees, equipment, codes, components, message, onMessage, onSaved }) {
   const [form, setForm] = useState(() => startingState(existing, previous))
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
@@ -178,7 +186,24 @@ function ReportEditor({ job, date, existing, previous, employees, equipment, cod
   const grandTotal = form.rows.reduce((sum, employeeId) => sum + rowTotal(employeeId), 0)
 
   const removeRow = (employeeId) => set({ rows: form.rows.filter((id) => id !== employeeId) })
-  const removeColumn = (codeId) => set({ columns: form.columns.filter((id) => id !== codeId) })
+  const componentById = new Map(components.map((item) => [item.id, item]))
+  const componentsOf = (codeId) => components.filter((item) => item.cost_code === codeId)
+  const removeColumn = (codeId) =>
+    set({
+      columns: form.columns.filter((id) => id !== codeId),
+      components: form.components.filter((id) => componentById.get(id)?.cost_code !== codeId),
+    })
+
+  // Ticking piles fills the code's quantity with their total (it can still be typed over).
+  function setPicked(codeId, ids) {
+    const others = form.components.filter((id) => componentById.get(id)?.cost_code !== codeId)
+    const total = ids.reduce((sum, id) => sum + (componentById.get(id)?.quantity ?? 0), 0)
+    set({
+      components: [...others, ...ids],
+      quantities: { ...form.quantities, [codeId]: ids.length ? String(Math.round(total * 1000) / 1000) : "" },
+    })
+  }
+  const pickedOf = (codeId) => form.components.filter((id) => componentById.get(id)?.cost_code === codeId)
 
   async function handleSave() {
     setSaving(true)
@@ -193,7 +218,16 @@ function ReportEditor({ job, date, existing, previous, employees, equipment, cod
     const quantities = form.columns
       .map((cost_code) => ({ cost_code, quantity: Number(form.quantities[cost_code]) || 0 }))
       .filter((row) => row.quantity !== 0)
-    const body = { job: job.id, date, foreman: form.foreman, notes: form.notes, hours, quantities, equipment: form.equipment }
+    const body = {
+      job: job.id,
+      date,
+      foreman: form.foreman,
+      notes: form.notes,
+      hours,
+      quantities,
+      components: form.components.filter((id) => form.columns.includes(componentById.get(id)?.cost_code)),
+      equipment: form.equipment,
+    }
 
     try {
       await apiRequest(existing ? `/costs/daily-reports/${existing.id}/` : "/costs/daily-reports/", { method: existing ? "PUT" : "POST", body })
@@ -218,7 +252,7 @@ function ReportEditor({ job, date, existing, previous, employees, equipment, cod
 
   const missingSetup = [
     !employees.length && "no employees are assigned to this job",
-    !codes.length && "the job has no cost codes",
+    !codes.length && "the job has no labor cost codes",
   ].filter(Boolean)
 
   return (
@@ -256,15 +290,16 @@ function ReportEditor({ job, date, existing, previous, employees, equipment, cod
         {/* Hours grid */}
         <section className="grid gap-3">
           <h3 className="font-heading text-sm font-bold">Hours</h3>
-          <div className="overflow-x-auto rounded-lg ring-1 ring-foreground/10">
+          <p className="-mt-2 text-xs text-muted-foreground">Columns are the job's labor cost codes; only labor codes can be booked here.</p>
+          <div className="min-h-72 overflow-x-auto rounded-lg ring-1 ring-foreground/10">
             <table className="w-full border-collapse text-sm">
-              <thead className="bg-muted/60 text-xs">
+              <thead className="bg-primary/10 text-xs">
                 <tr>
-                  <th className="sticky left-0 z-10 min-w-48 bg-muted px-3 py-2 text-left font-medium">Employee</th>
+                  <th className="sticky left-0 z-10 min-w-56 bg-[color-mix(in_oklab,var(--primary)_10%,var(--card))] px-3 py-3 text-left font-medium">Employee</th>
                   {form.columns.map((codeId) => {
                     const code = codeById.get(codeId)
                     return (
-                      <th key={codeId} className="min-w-32 border-l border-border px-2 py-2 text-left align-top font-medium">
+                      <th key={codeId} className="min-w-36 border-l border-border px-2 py-3 text-left align-top font-medium">
                         <div className="flex items-start gap-1">
                           <div className="min-w-0 flex-1">
                             <span className="block font-semibold">{code?.wbs ?? "?"}</span>
@@ -286,8 +321,8 @@ function ReportEditor({ job, date, existing, previous, employees, equipment, cod
                         .filter((code) => !form.columns.includes(code.id))
                         .map((code) => ({ value: String(code.id), label: codeLabel(code), description: `${code.cbs} · ${code.unit || "no UOM"}` }))}
                       value=""
-                      placeholder="+ Cost code column"
-                      emptyText={codes.length ? "All cost codes are already columns." : "This job has no cost codes yet."}
+                      placeholder="+ Labor cost code column"
+                      emptyText={codes.length ? "All labor codes are already columns." : "This job has no labor cost codes yet."}
                       onChange={(id) => set({ columns: [...form.columns, Number(id)] })}
                     />
                   </th>
@@ -302,11 +337,12 @@ function ReportEditor({ job, date, existing, previous, employees, equipment, cod
                     </td>
                   </tr>
                 )}
-                {form.rows.map((employeeId) => {
+                {form.rows.map((employeeId, index) => {
                   const person = employeeById.get(employeeId)
+                  const stripe = index % 2 ? "bg-muted/40" : ""
                   return (
-                    <tr key={employeeId} className="border-t border-border">
-                      <td className="sticky left-0 z-10 bg-card px-3 py-1.5">
+                    <tr key={employeeId} className={`border-t border-border ${stripe}`}>
+                      <td className={`sticky left-0 z-10 px-3 py-2.5 ${index % 2 ? "bg-[color-mix(in_oklab,var(--muted)_40%,var(--card))]" : "bg-card"}`}>
                         <div className="flex items-center gap-1">
                           <div className="min-w-0 flex-1">
                             <span className="block truncate">{person?.name ?? "No longer on this job"}</span>
@@ -318,7 +354,7 @@ function ReportEditor({ job, date, existing, previous, employees, equipment, cod
                         </div>
                       </td>
                       {form.columns.map((codeId) => (
-                        <td key={codeId} className="border-l border-border px-2 py-1.5">
+                        <td key={codeId} className="border-l border-border px-2 py-2.5">
                           <Input
                             type="number"
                             min="0"
@@ -327,7 +363,7 @@ function ReportEditor({ job, date, existing, previous, employees, equipment, cod
                             aria-label={`${person?.name} hours on ${codeById.get(codeId)?.wbs}`}
                             value={form.hours[cellKey(employeeId, codeId)] ?? ""}
                             onChange={(e) => set({ hours: { ...form.hours, [cellKey(employeeId, codeId)]: e.target.value } })}
-                            className="h-7 w-20 text-right tabular-nums"
+                            className="h-9 w-24 bg-card text-right tabular-nums"
                           />
                         </td>
                       ))}
@@ -350,21 +386,29 @@ function ReportEditor({ job, date, existing, previous, employees, equipment, cod
                 </tr>
                 <tr className="border-t border-border">
                   <td className="sticky left-0 z-10 bg-muted px-3 py-2 font-medium">Quantity claimed</td>
-                  {form.columns.map((codeId) => (
-                    <td key={codeId} className="border-l border-border px-2 py-1.5">
-                      <div className="flex items-center gap-1">
-                        <Input
-                          type="number"
-                          step="any"
-                          aria-label={`Quantity on ${codeById.get(codeId)?.wbs}`}
-                          value={form.quantities[codeId] ?? ""}
-                          onChange={(e) => set({ quantities: { ...form.quantities, [codeId]: e.target.value } })}
-                          className="h-7 w-20 text-right tabular-nums"
-                        />
-                        <span className="text-muted-foreground">{codeById.get(codeId)?.unit}</span>
-                      </div>
-                    </td>
-                  ))}
+                  {form.columns.map((codeId) => {
+                    const picked = pickedOf(codeId).length
+                    return (
+                      <td key={codeId} className="border-l border-border px-2 py-1.5">
+                        <div className="flex items-center gap-1">
+                          <Input
+                            type="number"
+                            step="any"
+                            aria-label={`Quantity on ${codeById.get(codeId)?.wbs}`}
+                            value={form.quantities[codeId] ?? ""}
+                            onChange={(e) => set({ quantities: { ...form.quantities, [codeId]: e.target.value } })}
+                            className="h-9 w-24 bg-card text-right tabular-nums"
+                          />
+                          <span className="text-muted-foreground">{codeById.get(codeId)?.unit}</span>
+                        </div>
+                        {componentsOf(codeId).length > 0 && (
+                          <span className="mt-0.5 block text-[11px] text-primary">
+                            {picked ? `${picked} pile${picked === 1 ? "" : "s"} completed` : "Pick piles below"}
+                          </span>
+                        )}
+                      </td>
+                    )
+                  })}
                   <td className="border-l border-border" />
                   <td className="border-l border-border" />
                 </tr>
@@ -395,6 +439,30 @@ function ReportEditor({ job, date, existing, previous, employees, equipment, cod
             </Button>
           </div>
         </section>
+
+        {/* Piles (components) completed today, for the columns whose codes have them */}
+        {form.columns.some((codeId) => componentsOf(codeId).length > 0) && (
+          <section className="grid gap-3">
+            <h3 className="font-heading text-sm font-bold">Piles completed today</h3>
+            <p className="-mt-2 text-xs text-muted-foreground">
+              Tick the components finished on this report. Each can be completed once; the code's quantity claimed is their total.
+            </p>
+            <div className="grid gap-3 xl:grid-cols-2">
+              {form.columns
+                .filter((codeId) => componentsOf(codeId).length > 0)
+                .map((codeId) => (
+                  <ComponentPicker
+                    key={codeId}
+                    code={codeById.get(codeId)}
+                    items={componentsOf(codeId)}
+                    reportId={existing?.id ?? null}
+                    picked={pickedOf(codeId)}
+                    onChange={(ids) => setPicked(codeId, ids)}
+                  />
+                ))}
+            </div>
+          </section>
+        )}
 
         {/* Equipment on site: names only */}
         <section className="grid gap-3">
@@ -451,6 +519,87 @@ function ReportEditor({ job, date, existing, previous, employees, equipment, cod
         </div>
       </CardContent>
     </Card>
+  )
+}
+
+// One code's components (piles). Those still to do, or already on this
+// report, can be ticked; ones completed on other reports are listed apart.
+function ComponentPicker({ code, items, reportId, picked, onChange }) {
+  const [query, setQuery] = useState("")
+  const pickedSet = new Set(picked)
+  const doneElsewhere = items.filter((item) => item.completed_report && item.completed_report !== reportId)
+  const available = items.filter((item) => !item.completed_report || item.completed_report === reportId)
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const shown = available.filter((item) => words.every((word) => `${item.name} ${item.note}`.toLowerCase().includes(word)))
+  const total = items.filter((item) => pickedSet.has(item.id)).reduce((sum, item) => sum + item.quantity, 0)
+  const toggle = (id) => onChange(pickedSet.has(id) ? picked.filter((other) => other !== id) : [...picked, id])
+
+  return (
+    <div className="grid content-start gap-2 rounded-lg bg-primary/5 p-3 ring-1 ring-primary/20">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <span className="font-semibold tabular-nums">{code?.wbs}</span>
+        <span className="min-w-0 flex-1 truncate text-sm">{code?.description}</span>
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {picked.length} ticked · {formatNumber(total, 2)} {code?.unit} · {available.length - picked.length} left · {doneElsewhere.length} done before
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {available.length > 8 && (
+          <Input
+            aria-label={`Search ${code?.wbs} components`}
+            placeholder="Search piles…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="h-8 w-48 bg-card text-sm"
+          />
+        )}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={shown.every((item) => pickedSet.has(item.id))}
+          onClick={() => onChange([...new Set([...picked, ...shown.map((item) => item.id)])])}
+        >
+          Tick all {query ? "shown" : ""}
+        </Button>
+        <Button type="button" variant="ghost" size="sm" disabled={!picked.length} onClick={() => onChange([])}>
+          Clear
+        </Button>
+      </div>
+      {available.length === 0 ? (
+        <p className="py-2 text-sm text-muted-foreground">Every component of this code is completed.</p>
+      ) : (
+        <ul className="grid max-h-56 grid-cols-2 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-3">
+          {shown.map((item) => {
+            const checked = pickedSet.has(item.id)
+            return (
+              <li key={item.id}>
+                <label
+                  title={item.note || undefined}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm ring-1 has-focus-visible:ring-2 has-focus-visible:ring-ring",
+                    checked ? "bg-primary/15 ring-primary/40" : "bg-card ring-foreground/10 hover:bg-muted"
+                  )}
+                >
+                  <input type="checkbox" checked={checked} onChange={() => toggle(item.id)} className="size-4 accent-primary" />
+                  <span className="min-w-0 truncate font-medium">{item.name}</span>
+                  <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{formatNumber(item.quantity, 2)}</span>
+                </label>
+              </li>
+            )
+          })}
+          {shown.length === 0 && <li className="col-span-full py-2 text-sm text-muted-foreground">No pile matches “{query}”.</li>}
+        </ul>
+      )}
+      {doneElsewhere.length > 0 && (
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer">Completed on earlier reports ({doneElsewhere.length})</summary>
+          <p className="mt-1 leading-relaxed">
+            {doneElsewhere.map((item) => `${item.name} (${formatDate(item.completed_on)})`).join(", ")}
+          </p>
+        </details>
+      )}
+    </div>
   )
 }
 

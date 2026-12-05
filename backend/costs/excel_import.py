@@ -106,7 +106,7 @@ def _value_after(ws, row, column, want=_number):
 HEADER_LABELS = {
     "JOB NAME:": "job_name",
     "FOR:": "for",
-    "FILE NAME:": "file_name",  # the bid number, e.g. B26.056
+    "FILE NAME:": "file_name",  # the bid number, e.g. B26.001
     "LOCATION:": "location",
     "ESTIMATOR:": "estimator",
     "JOB:": "job",
@@ -150,7 +150,7 @@ def _header_value(ws, row, column):
 
 def read_header_cells(ws, layout):
     """The labelled values above the estimate table, with the cell each came
-    from: {"file_name": {"value": "B26.056", "cell": "B4"}, ...}. "title" is
+    from: {"file_name": {"value": "B26.001", "cell": "B4"}, ...}. "title" is
     the first unlabelled text, e.g. "Axiom a Goettle Company Estimate"."""
     header = {}
     for row in ws.iter_rows(min_row=1, max_row=layout["header_row"] - 1):
@@ -177,15 +177,28 @@ def _read_header(ws, layout):
 
 
 def suggest_technique(sheet_name):
-    name = sheet_name.upper()
+    """A guess from the sheet's name, e.g. "Estimate (SP&L)" -> earth retention.
+    The user always checks it before a sheet is loaded."""
+    name = f" {sheet_name.upper()} "
+    words = set(re.findall(r"[A-Z&]+", name))
     if any(word in name for word in ("ACIP", "CFA", "AUGER")):
         return Technique.AUGER_CAST
-    if any(word in name for word in ("LAGG", "ER ", "WALL", "SHORING", "RETENTION", "SOLDIER")):
-        return Technique.EARTH_RETENTION
+    if "HELICAL" in name:
+        return Technique.HELICALS
+    if "MICROPILE" in name or "MP" in words:
+        return Technique.MICROPILES
+    if "SOIL NAIL" in name:
+        return Technique.SOIL_NAILS
+    if "RIGID" in name or "RI" in words:
+        return Technique.RIGID_INCLUSIONS
+    if "STONE" in name or "VSC" in words:
+        return Technique.VIBRO_STONE_COLUMNS
     if "JET" in name:
         return Technique.JET_GROUTING
     if "MIX" in name:
         return Technique.SOIL_MIXING
+    if any(word in name for word in ("LAGG", "ER ", "WALL", "SHORING", "RETENTION", "SOLDIER", "SP&L", "SOE")):
+        return Technique.EARTH_RETENTION
     return Technique.OTHER
 
 
@@ -239,7 +252,7 @@ def job_details(sheets):
     doesn't have comes from the next sheet that does. When other sheets say
     something different, their values are listed so the user can pick.
 
-        {"number": {"label": "Bid number", "value": "B26.056", "sheet": "...",
+        {"number": {"label": "Bid number", "value": "B26.001", "sheet": "...",
                     "cell": "B4", "others": [{"sheet": "...", "value": "26044", "cell": "B4"}]},
          "bid_date": {"label": "Bid date", "value": None, ...}, ...}
     """
